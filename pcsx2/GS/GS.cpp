@@ -619,6 +619,27 @@ bool GSopen(const Pcsx2Config::GSOptions& config, GSRendererType renderer, u8* b
 
 	std::string create_error;
 	bool res = OpenGSDevice(renderer, true, false, vsync_mode, allow_present_throttle, &create_error);
+#if defined(ENABLE_VULKAN) && defined(ARMSX2_USE_ADRENOTOOLS)
+	// A custom library can load successfully but still reject vkCreateDevice. Its partial device
+	// has already been torn down by OpenGSDevice; retry once with the system loader before failing
+	// the VM. Required drivers (for example measurement runs) must never be silently substituted.
+	const Vulkan::CustomDriverStatus failed_driver = Vulkan::GetCustomDriverStatus();
+	if (!res && GetAPIForRenderer(renderer) == RenderAPI::Vulkan && failed_driver.requested &&
+		failed_driver.opened && failed_driver.device_creation_failed && !failed_driver.required)
+	{
+		Console.Warning("Custom Vulkan driver failed to create a device; retrying with the system driver.");
+		Vulkan::SetCustomDriverPath("", "", "", "", false);
+		create_error.clear();
+		res = OpenGSDevice(renderer, true, false, vsync_mode, allow_present_throttle, &create_error);
+		Vulkan::RecordCustomDriverFallback(failed_driver);
+		if (res)
+		{
+			Host::AddKeyedOSDMessage("CustomVulkanDriverFallback",
+				"Custom Vulkan driver failed to start. Using the system driver for this session.",
+				Host::OSD_CRITICAL_ERROR_DURATION);
+		}
+	}
+#endif
 	if (res)
 	{
 		res = OpenGSRenderer(renderer, basemem);

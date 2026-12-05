@@ -1080,6 +1080,10 @@ bool GSDeviceVK::CreateDevice(VkSurfaceKHR surface, bool enable_validation_layer
 	if (res != VK_SUCCESS)
 	{
 		LOG_VULKAN_ERROR(res, "vkCreateDevice failed: ");
+		m_create_error = fmt::format("vkCreateDevice failed ({})", static_cast<int>(res));
+#if defined(ARMSX2_USE_ADRENOTOOLS)
+		Vulkan::MarkCustomDriverDeviceFailure(static_cast<int>(res));
+#endif
 		return false;
 	}
 	// And whatever the driver loads for a device.

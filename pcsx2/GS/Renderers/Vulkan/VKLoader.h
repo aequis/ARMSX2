@@ -135,6 +135,8 @@ namespace Vulkan
 		/// False with `requested` set means the system loader answered instead.
 		bool opened = false;
 		bool required = false;
+		/// The optional pack loaded, but vkCreateDevice failed before the VM started.
+		bool device_creation_failed = false;
 		std::string dir;
 		std::string name;
 		std::string redirect_dir;
@@ -142,4 +144,8 @@ namespace Vulkan
 		std::string failure;
 	};
 	CustomDriverStatus GetCustomDriverStatus();
+#if defined(ARMSX2_USE_ADRENOTOOLS)
+	void MarkCustomDriverDeviceFailure(int result);
+	void RecordCustomDriverFallback(const CustomDriverStatus& failed_driver);
+#endif
 } // namespace Vulkan

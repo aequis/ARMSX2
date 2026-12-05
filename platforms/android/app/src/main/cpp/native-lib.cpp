@@ -1218,6 +1218,7 @@ Java_kr_co_iefriends_pcsx2_NativeApp_getCustomDriverStatus(JNIEnv *env, jclass) 
     w.KeyBool("requested", status.requested);
     w.KeyBool("opened", status.opened);
     w.KeyBool("required", status.required);
+    w.KeyBool("device_creation_failed", status.device_creation_failed);
     w.KeyString("dir", status.dir);
     w.KeyString("name", status.name);
     w.KeyString("redirect_dir", status.redirect_dir);

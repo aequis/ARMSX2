@@ -57,6 +57,24 @@ Vulkan::CustomDriverStatus Vulkan::GetCustomDriverStatus()
 }
 
 #if defined(ARMSX2_USE_ADRENOTOOLS)
+void Vulkan::MarkCustomDriverDeviceFailure(int result)
+{
+	std::lock_guard lock(s_custom_driver_status_mutex);
+	if (s_custom_driver_status.requested && s_custom_driver_status.opened)
+	{
+		s_custom_driver_status.device_creation_failed = true;
+		s_custom_driver_status.failure = "vkCreateDevice failed (" + std::to_string(result) + ")";
+	}
+}
+
+void Vulkan::RecordCustomDriverFallback(const CustomDriverStatus& failed_driver)
+{
+	std::lock_guard lock(s_custom_driver_status_mutex);
+	// The system loader is now active. Keep the requested pack and its error visible to reports.
+	s_custom_driver_status = failed_driver;
+	s_custom_driver_status.opened = false;
+}
+
 namespace
 {
 	/// What SetCustomDriverPath was last told, read out under the lock in one go so no
