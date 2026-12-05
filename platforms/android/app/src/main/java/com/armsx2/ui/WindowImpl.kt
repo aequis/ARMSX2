@@ -83,7 +83,7 @@ object WindowImpl {
     }
 
     @Composable
-    fun Window(content: @Composable () -> Unit) {
+    fun Window(vrHost: Boolean = false, content: @Composable () -> Unit) {
         // Interface scaling (On-Screen tab: UI Size / UI Font Size). Applied HERE because
         // this is the one place every frontend surface passes through — the library, the
         // pause menu, the in-game manager screens and the shader editor are all inside
@@ -91,7 +91,7 @@ object WindowImpl {
         // pref that nothing ever read: they moved, they persisted, and nothing resized.
         val baseDensity = LocalDensity.current
         ScaledUi {
-            Box(Modifier.fillMaxSize().background(Color.Black)) {
+            Box(Modifier.fillMaxSize().background(if (vrHost) Color.Transparent else Color.Black)) {
                 content()
 
                 // RetroArch overlay artwork (bezel / border), drawn OVER the game frame but UNDER
@@ -106,7 +106,7 @@ object WindowImpl {
                 // which is the other surface this Box hosts.
                 val gameOnScreen = MainActivityRuntime.eState.value == EmuState.RUNNING ||
                     MainActivityRuntime.eState.value == EmuState.PAUSED
-                if (gameOnScreen && !showLibrary.value) {
+                if (!vrHost && gameOnScreen && !showLibrary.value) {
                     com.armsx2.OverlayRepo.activeBitmap()?.let { art ->
                         androidx.compose.foundation.Image(
                             bitmap = art.asImageBitmap(),
@@ -123,13 +123,14 @@ object WindowImpl {
                 // buttons out from under the player's thumbs — which is why the setting
                 // says it doesn't touch them. The game surface needs no such guard: it is
                 // fillMaxSize, so density can't move it.
-                CompositionLocalProvider(
+                if (!vrHost) CompositionLocalProvider(
                     LocalDensity provides baseDensity,
                     LocalLayoutDirection provides LayoutDirection.Ltr,
                 ) {
                     com.armsx2.ui.touch.TouchControlsOverlay()
                 }
 
+            if (!com.armsx2.vr.QuestVr.menuHosted.value || vrHost) {
             if (showLibrary.value && MainActivityRuntime.eState.value == EmuState.RUNNING && !overlayVisible.value) {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.56f))) {
                     com.armsx2.navigation.AppNavigation()
@@ -247,6 +248,7 @@ object WindowImpl {
 
                 // The "Report a problem" flow and My reports. Authored here, drawn by PadModalHost.
                 com.armsx2.ui.bugreport.BugReportFlowHost()
+            }
             }
         }
     }

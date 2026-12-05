@@ -1,15 +1,17 @@
 package com.armsx2.vr
 
-import android.app.Activity
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.widget.Toast
+import androidx.activity.ComponentActivity
 import androidx.annotation.Keep
 import com.armsx2.EmuState
 import com.armsx2.Main
@@ -22,25 +24,24 @@ import com.armsx2.ui.WindowImpl
  *
  * The VM keeps living in [MainActivityRuntime] (now a stopped panel behind us). All this activity
  * does is start the native OpenXR thread (cpp/xr/QuestXr.cpp), which hands the GS a new render
- * Surface and feeds the Touch controllers into Player 1. Everything that needs the 2D UI — the
- * Android-only screens and the game ending — sends the user back to the panel. The pause menu is
- * drawn into the same stereo surface as the game.
+ * Surface and feeds the Touch controllers into Player 1. The Android in-game UI is composited over
+ * that screen on a second surface; ending the game returns to the panel.
  */
-class QuestVrActivity : Activity() {
+class QuestVrActivity : ComponentActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var pausedForFocus = false
     private var heldPauseBeforeMenu = false
+    private var menuHost: QuestVrMenu? = null
 
     private val frontendWatch = object : Runnable {
         override fun run() {
             if (MainActivityRuntime.eState.value == EmuState.STOPPED ||
-                WindowImpl.overlayVisible.value ||
-                WindowImpl.inGameScreen.value != null
-            ) {
+                (menuHost == null && (WindowImpl.overlayVisible.value || WindowImpl.inGameScreen.value != null))) {
                 returnToPanel()
                 return
             }
-            handler.postDelayed(this, 250)
+            nativeSetAndroidMenuState(menuHost != null, menuHost != null && WindowImpl.frontendCovers)
+            handler.postDelayed(this, 50)
         }
     }
 
@@ -53,6 +54,10 @@ class QuestVrActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        nativeSetAndroidMenuState(false, false)
+        QuestVr.menuHosted.value = false
+        menuHost?.close()
+        menuHost = null
         nativeStop()
         QuestVr.active = false
         // Whatever route we left by (Menu + right grip, Back, the runtime ending the session), the
@@ -95,12 +100,43 @@ class QuestVrActivity : Activity() {
             pausedForFocus = true
         } else if (focused && pausedForFocus) {
             pausedForFocus = false
-            if (!nativeIsMenuActive()) MainActivityRuntime.resume()
+            if (!nativeIsMenuActive() && !WindowImpl.frontendCovers) MainActivityRuntime.resume()
         }
     }
 
     @Keep
     fun onXrExitRequested() = runOnUiThread { returnToPanel() }
+
+    @Keep
+    fun onXrMenuSurface(surface: Surface) = runOnUiThread {
+        if (isFinishing || isDestroyed) return@runOnUiThread
+        runCatching { QuestVrMenu(this, surface) }
+            .onSuccess {
+                menuHost = it
+                QuestVr.menuHosted.value = true
+                nativeSetAndroidMenuState(true, WindowImpl.frontendCovers)
+            }
+            .onFailure { android.util.Log.e("ARMSX2-XR", "Android menu surface unavailable", it) }
+    }
+
+    @Keep
+    fun onXrAndroidMenuRequested() = runOnUiThread {
+        if (menuHost == null) {
+            nativeMenuCommand()
+        } else {
+            InGameOverlay.open()
+            nativeSetAndroidMenuState(true, WindowImpl.frontendCovers)
+        }
+    }
+
+    @Keep
+    fun onXrAndroidMenuInput(code: Int, down: Boolean) = runOnUiThread {
+        val now = SystemClock.uptimeMillis()
+        val event = KeyEvent(now, now, if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP,
+            code, 0, 0, -1, 0, 0, InputDevice.SOURCE_GAMEPAD)
+        MainActivityRuntime.instance?.dispatchKeyEvent(event)
+        nativeSetAndroidMenuState(menuHost != null, menuHost != null && WindowImpl.frontendCovers)
+    }
 
     @Keep
     fun onXrMenuStateChanged(open: Boolean) = runOnUiThread {
@@ -124,7 +160,12 @@ class QuestVrActivity : Activity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_MENU) {
-            if (event.action == KeyEvent.ACTION_UP) nativeMenuCommand()
+            if (event.action == KeyEvent.ACTION_UP) {
+                if (menuHost != null && WindowImpl.frontendCovers) {
+                    onXrAndroidMenuInput(KeyEvent.KEYCODE_BUTTON_B, true)
+                    onXrAndroidMenuInput(KeyEvent.KEYCODE_BUTTON_B, false)
+                } else onXrAndroidMenuRequested()
+            }
             return true
         }
         if (nativeIsMenuActive()) {
@@ -166,4 +207,5 @@ class QuestVrActivity : Activity() {
     private external fun nativeMenuCommand()
     private external fun nativeIsMenuActive(): Boolean
     private external fun nativeMenuInput(code: Int, down: Boolean)
+    private external fun nativeSetAndroidMenuState(ready: Boolean, visible: Boolean)
 }

@@ -23,6 +23,9 @@ object QuestVr {
     @Volatile
     var active = false
 
+    // The in-game Compose surfaces have a single owner while the XR presentation is available.
+    val menuHosted = androidx.compose.runtime.mutableStateOf(false)
+
     /** Set when OpenXR failed to start, so the panel stops bouncing into a mode that can't work. */
     @Volatile
     private var unavailable = false

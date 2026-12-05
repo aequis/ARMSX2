@@ -40,6 +40,8 @@
 namespace
 {
 	constexpr const char* kLogTag = "ARMSX2-XR";
+	std::atomic<bool> s_android_menu_ready{false};
+	std::atomic<bool> s_android_menu_visible{false};
 #define XR_LOG(...) __android_log_print(ANDROID_LOG_INFO, kLogTag, __VA_ARGS__)
 #define XR_ERR(...) __android_log_print(ANDROID_LOG_ERROR, kLogTag, __VA_ARGS__)
 
@@ -206,7 +208,7 @@ namespace
 				env->DeleteLocalRef(arg.l);
 			}
 
-			Destroy();
+			Destroy(env);
 			m_vm->DetachCurrentThread();
 		}
 
@@ -548,12 +550,29 @@ namespace
 			m_screen_window = ANativeWindow_fromSurface(env, surface);
 			if (!m_screen_window)
 				return Fail("ANativeWindow_fromSurface failed");
+
+			// The Android UI is produced on its own surface and composited over the same screen.
+			// Without the runtime's vertical-flip extension this surface would be upside down, so
+			// retain the native pause menu as the fallback on those runtimes.
+			if (m_has_image_layout_ext)
+			{
+				info.width = kEyeWidthPx;
+				jobject menu_surface = nullptr;
+				if (XR_SUCCEEDED(m_create_surface_swapchain(m_session, &info, &m_menu_swapchain, &menu_surface)) && menu_surface)
+				{
+					jvalue arg{};
+					arg.l = menu_surface;
+					CallActivity(env, "onXrMenuSurface", "(Landroid/view/Surface;)V", &arg);
+				}
+				else
+					XR_ERR("Android menu surface unavailable; using native pause menu");
+			}
 			return true;
 		}
 
-		void Destroy()
+		void Destroy(JNIEnv* env)
 		{
-			ReleaseInput();
+			ReleaseInput(env);
 
 			// Take the render target away from the GS before the swapchain behind it dies. The GS
 			// holds its own window reference (Host::AcquireRenderWindow), so a present that is
@@ -578,6 +597,8 @@ namespace
 			}
 			if (m_screen_swapchain != XR_NULL_HANDLE)
 				xrDestroySwapchain(m_screen_swapchain);
+			if (m_menu_swapchain != XR_NULL_HANDLE)
+				xrDestroySwapchain(m_menu_swapchain);
 			if (m_local_space != XR_NULL_HANDLE)
 				xrDestroySpace(m_local_space);
 			if (m_view_space != XR_NULL_HANDLE)
@@ -685,7 +706,7 @@ namespace
 				m_focused = focused;
 				if (!focused)
 				{
-					ReleaseInput();
+					ReleaseInput(env);
 					StopHaptics();
 				}
 				jvalue arg;
@@ -819,7 +840,9 @@ namespace
 			// shows upside down.
 			XrCompositionLayerImageLayoutFB image_layout{XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB};
 			image_layout.flags = XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB;
-			const XrCompositionLayerBaseHeader* layers[2] = {};
+			XrCompositionLayerQuad menu_quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+			XrCompositionLayerCylinderKHR menu_cylinder{XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR};
+			const XrCompositionLayerBaseHeader* layers[3] = {};
 			uint32_t layer_count = 0;
 			if (frame_state.shouldRender)
 			{
@@ -867,6 +890,28 @@ namespace
 							quad.pose = m_flat_screen_pose;
 							quad.size = {m_screen_width_m, m_screen_width_m * kScreenHeightPx / kEyeWidthPx};
 							layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad);
+						}
+					}
+					if (s_android_menu_visible.load(std::memory_order_acquire) && m_menu_swapchain != XR_NULL_HANDLE)
+					{
+						XrSwapchainSubImage menu_image{};
+						menu_image.swapchain = m_menu_swapchain;
+						menu_image.imageRect.extent = {kEyeWidthPx, kScreenHeightPx};
+						if (curved)
+						{
+							menu_cylinder = cylinders[0];
+							menu_cylinder.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+							menu_cylinder.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+							menu_cylinder.subImage = menu_image;
+							layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&menu_cylinder);
+						}
+						else
+						{
+							menu_quad = quads[0];
+							menu_quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+							menu_quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+							menu_quad.subImage = menu_image;
+							layers[layer_count++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&menu_quad);
 						}
 					}
 				}
@@ -966,7 +1011,8 @@ namespace
 
 			const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 			const ArmsX2Xr::MapperOutput out = m_mapper.Update(in, now);
-			const bool menu_active = ArmsX2Xr::IsMenuActive();
+			const bool android_menu = s_android_menu_visible.load(std::memory_order_acquire);
+			const bool menu_active = android_menu || ArmsX2Xr::IsMenuActive();
 			if (menu_active != m_menu_active)
 			{
 				XR_LOG("pause menu %s", menu_active ? "opened" : "closed");
@@ -974,16 +1020,18 @@ namespace
 					SendPad(PadState());
 				else
 				{
-					SendMenuPad(PadState());
+					SendMenuPad(env, PadState());
 					m_wait_for_release = true;
 				}
 				m_menu_active = menu_active;
+				if (menu_active)
+					m_menu_is_android = android_menu;
 				jvalue arg{};
 				arg.z = menu_active ? JNI_TRUE : JNI_FALSE;
 				CallActivity(env, "onXrMenuStateChanged", "(Z)V", &arg);
 			}
 			if (menu_active)
-				SendMenuPad(out.pad);
+				SendMenuPad(env, out.pad);
 			else
 			{
 				if (m_wait_for_release && std::all_of(out.pad.values.begin(), out.pad.values.end(), [](float v) { return v < 0.15f; }))
@@ -996,9 +1044,11 @@ namespace
 			{
 				if (menu_active)
 				{
-					ArmsX2Xr::SetMenuInput(ArmsX2Xr::PAD_CIRCLE, 1.0f);
-					ArmsX2Xr::SetMenuInput(ArmsX2Xr::PAD_CIRCLE, 0.0f);
+					SendMenuKey(env, ArmsX2Xr::PAD_CIRCLE, true);
+					SendMenuKey(env, ArmsX2Xr::PAD_CIRCLE, false);
 				}
+				else if (s_android_menu_ready.load(std::memory_order_acquire))
+					CallActivity(env, "onXrAndroidMenuRequested", "()V", nullptr);
 				else
 					ArmsX2Xr::OpenMenu();
 			}
@@ -1080,14 +1130,27 @@ namespace
 			}
 		}
 
-		void ReleaseInput()
+		void ReleaseInput(JNIEnv* env)
 		{
 			m_mapper.ResetHeld();
 			SendPad(PadState());
-			SendMenuPad(PadState());
+			SendMenuPad(env, PadState());
 		}
 
-		void SendMenuPad(const PadState& pad)
+		void SendMenuKey(JNIEnv* env, int code, bool down)
+		{
+			if (m_menu_is_android)
+			{
+				jvalue args[2]{};
+				args[0].i = code;
+				args[1].z = down ? JNI_TRUE : JNI_FALSE;
+				CallActivity(env, "onXrAndroidMenuInput", "(IZ)V", args);
+			}
+			else
+				ArmsX2Xr::SetMenuInput(code, down ? 1.0f : 0.0f);
+		}
+
+		void SendMenuPad(JNIEnv* env, const PadState& pad)
 		{
 			PadState ui;
 			for (const auto& pair : {std::pair{ArmsX2Xr::PAD_UP, ArmsX2Xr::PAD_L_UP},
@@ -1101,7 +1164,27 @@ namespace
 			for (std::size_t i = 0; i < kPadCodes.size(); i++)
 			{
 				if (ui.values[i] != m_menu_sent.values[i])
-					ArmsX2Xr::SetMenuInput(kPadCodes[i], ui.values[i]);
+					SendMenuKey(env, kPadCodes[i], ui.values[i] > 0.0f);
+			}
+			// Android's frontend handles a D-pad key as one navigation step; generate the same
+			// held-direction repeat that its physical controller motion path provides.
+			if (m_menu_is_android)
+			{
+				const auto now = std::chrono::steady_clock::now();
+				for (std::size_t i = 0; i < 4; i++)
+				{
+					const auto code = kPadCodes[i];
+					if (ui.Get(code) == 0.0f)
+						m_menu_repeat_at[i] = {};
+					else if (m_menu_sent.Get(code) == 0.0f)
+						m_menu_repeat_at[i] = now + std::chrono::milliseconds(400);
+					else if (now >= m_menu_repeat_at[i])
+					{
+						SendMenuKey(env, code, false);
+						SendMenuKey(env, code, true);
+						m_menu_repeat_at[i] = now + std::chrono::milliseconds(120);
+					}
+				}
 			}
 			m_menu_sent = ui;
 		}
@@ -1166,6 +1249,7 @@ namespace
 		bool m_exit_requested = false;
 
 		XrSwapchain m_screen_swapchain = XR_NULL_HANDLE;
+		XrSwapchain m_menu_swapchain = XR_NULL_HANDLE;
 		ANativeWindow* m_screen_window = nullptr;
 		bool m_window_handed_over = false;
 		XrPosef m_screen_pose{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
@@ -1186,7 +1270,9 @@ namespace
 		PadState m_sent;
 		PadState m_menu_sent;
 		bool m_menu_active = false;
+		bool m_menu_is_android = false;
 		bool m_wait_for_release = false;
+		std::chrono::steady_clock::time_point m_menu_repeat_at[4] = {};
 	};
 
 	std::mutex s_xr_mutex;
@@ -1260,4 +1346,11 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_armsx2_vr_QuestVrActivity_nativeMenuInput(JNIEnv*, jobject, jint code, jboolean down)
 {
 	ArmsX2Xr::SetMenuInput(code, down ? 1.0f : 0.0f);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_armsx2_vr_QuestVrActivity_nativeSetAndroidMenuState(JNIEnv*, jobject, jboolean ready, jboolean visible)
+{
+	s_android_menu_visible.store(ready == JNI_TRUE && visible == JNI_TRUE, std::memory_order_release);
+	s_android_menu_ready.store(ready == JNI_TRUE, std::memory_order_release);
 }

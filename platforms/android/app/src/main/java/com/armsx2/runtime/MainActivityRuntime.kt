@@ -3533,7 +3533,7 @@ open class MainActivityRuntime : ComponentActivity() {
             // keyboard cannot draw on top of it. ScaledUi is reapplied because these are no
             // longer inside Window's copy of it, and an overlay that ignored the UI Size setting
             // while every screen behind it honoured it would read as a rendering bug.
-            com.armsx2.ui.ScaledUi {
+            if (!com.armsx2.vr.QuestVr.menuHosted.value) com.armsx2.ui.ScaledUi {
                 androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
                     com.armsx2.ui.common.PadModalHost()
                     com.armsx2.ui.home.LibraryKeyboard.Overlay(this)
