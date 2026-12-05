@@ -1885,7 +1885,8 @@ void GSRenderer::PresentCurrentFrame()
 			GSVector4 stereo_left_rect, stereo_right_rect;
 			if (CalculateStereoDrawRects(src_rect, current->GetSize(), stereo_left_rect, stereo_right_rect))
 			{
-				GSTexture* stereo_packed = m_last_stereo_frame_has_depth ? g_gs_device->GetLastStereoFrame() : nullptr;
+				GSTexture* stereo_packed = (m_last_stereo_frame_has_depth && GSStereo::reproject.load(std::memory_order_relaxed)) ?
+					g_gs_device->GetLastStereoFrame() : nullptr;
 				if (stereo_packed)
 				{
 					g_gs_device->PresentStereoRect(stereo_packed, src_uv, stereo_left_rect, stereo_right_rect,

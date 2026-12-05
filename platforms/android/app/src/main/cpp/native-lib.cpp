@@ -3784,6 +3784,8 @@ void ArmsX2Xr::SetStereo(bool enabled, float separation, float convergence)
     GSStereo::enabled.store(enabled, std::memory_order_relaxed);
     if (!enabled)
         GSStereo::menu_active.store(false, std::memory_order_release);
+    else if (VMManager::GetState() == VMState::Paused)
+        Host::RunOnCPUThread([]() { if (MTGS::IsOpen()) MTGS::PresentCurrentFrame(); });
 }
 
 void ArmsX2Xr::SetFlipY(bool enabled)
@@ -3799,6 +3801,8 @@ void ArmsX2Xr::SetStereoDebugDepth(float mode)
 void ArmsX2Xr::SetStereoReprojection(bool enabled)
 {
     GSStereo::reproject.store(enabled, std::memory_order_relaxed);
+    if (VMManager::GetState() == VMState::Paused)
+        Host::RunOnCPUThread([]() { if (MTGS::IsOpen()) MTGS::PresentCurrentFrame(); });
 }
 
 static std::atomic<ArmsX2Xr::RumbleSink> s_xr_rumble_sink{nullptr};
