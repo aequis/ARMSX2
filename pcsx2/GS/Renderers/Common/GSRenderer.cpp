@@ -1070,6 +1070,98 @@ static GSVector4 RemotePlayArea(const GSVector4& draw_rect)
 }
 #endif
 
+namespace GSStereo
+{
+	std::atomic<bool> enabled{false};
+	std::atomic<float> separation{0.004f};
+	std::atomic<float> convergence{0.5f};
+	std::atomic<bool> reproject{true};
+	std::atomic<float> debug_depth{0.0f};
+	std::atomic<bool> flip_y{false};
+
+	static constexpr u32 NO_RESCUE_TARGET = ~0u;
+	static u32 s_rescue_bp = NO_RESCUE_TARGET;
+	static GSTexture* s_depth_snapshot = nullptr;
+	static bool s_depth_snapshot_this_frame = false;
+
+	void SetRescueTarget(u32 bp)
+	{
+		// A bigger depth-writing draw took over as the frame's main pass. Anything rescued for the
+		// previous target is now the wrong buffer -- GT4 draws a 384x768 mirror before the scene,
+		// and keeping its depth meant reprojecting the race by the mirror's shape.
+		if (bp != s_rescue_bp)
+			s_depth_snapshot_this_frame = false;
+		s_rescue_bp = bp;
+	}
+
+	void OnDepthTargetDestroyed(u32 bp, GSTexture* texture)
+	{
+		if (bp != s_rescue_bp || !texture || !g_gs_device || !enabled.load(std::memory_order_relaxed))
+			return;
+
+		const GSVector2i size = texture->GetSize();
+		if (s_depth_snapshot && s_depth_snapshot->GetSize() != size)
+		{
+			g_gs_device->Recycle(s_depth_snapshot);
+			s_depth_snapshot = nullptr;
+		}
+		if (!s_depth_snapshot)
+		{
+			s_depth_snapshot = g_gs_device->CreateDepthStencil(size.x, size.y, false);
+			if (!s_depth_snapshot)
+				return;
+		}
+		// A GPU copy, queued ahead of the Recycle that follows this call in ~Target, so it reads
+		// the finished scene depth before the texture can be reused.
+		g_gs_device->CopyRect(texture, s_depth_snapshot, GSVector4i(0, 0, size.x, size.y), 0, 0);
+		s_depth_snapshot_this_frame = true;
+	}
+
+	GSTexture* TakeDepthSnapshot()
+	{
+		GSTexture* const snapshot = s_depth_snapshot_this_frame ? s_depth_snapshot : nullptr;
+		s_depth_snapshot_this_frame = false;
+		s_rescue_bp = NO_RESCUE_TARGET;
+		return snapshot;
+	}
+
+	void ReleaseDepthSnapshot()
+	{
+		// Stop rescuing first: targets destroyed after this (renderer teardown) must not
+		// recreate the snapshot behind our back.
+		s_rescue_bp = NO_RESCUE_TARGET;
+		s_depth_snapshot_this_frame = false;
+		if (s_depth_snapshot && g_gs_device)
+			g_gs_device->Recycle(s_depth_snapshot);
+		s_depth_snapshot = nullptr;
+	}
+} // namespace GSStereo
+
+bool GSRenderer::CalculateStereoDrawRects(const GSVector4i& src_rect, const GSVector2i& src_size,
+	GSVector4& left_rect, GSVector4& right_rect)
+{
+	if (!GSStereo::enabled.load(std::memory_order_relaxed))
+		return false;
+
+	const GSVector2i pres_size = g_gs_device->GetPresentationSize();
+	const int half_width = pres_size.x / 2;
+	if (half_width <= 0)
+		return false;
+
+	left_rect = CalculateDrawDstRect(half_width, pres_size.y, src_rect, src_size, s_display_alignment,
+		g_gs_device->UsesLowerLeftOrigin(), GetVideoMode() == GSVideoMode::SDTV_480P);
+	right_rect = left_rect + GSVector4(static_cast<float>(half_width), 0.0f, static_cast<float>(half_width), 0.0f);
+
+	// Swapping top and bottom draws the frame upside down, which is the fix when the XR compositor
+	// has no flip of its own -- it samples a surface swapchain bottom-up regardless.
+	if (GSStereo::flip_y.load(std::memory_order_relaxed))
+	{
+		left_rect = GSVector4(left_rect.x, left_rect.w, left_rect.z, left_rect.y);
+		right_rect = GSVector4(right_rect.x, right_rect.w, right_rect.z, right_rect.y);
+	}
+	return true;
+}
+
 void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 {
 	s_vsync_count++;
@@ -1416,6 +1508,51 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 			g_gs_device->RemotePlayVSync(nullptr, GSVector4::zero(), GSVector4::zero());
 #endif
 
+		// Quest VR stereo. The surface is double-width, one half per eye, and each half gets the
+		// frame reprojected by its depth. Packing must happen BEFORE BeginPresentFrame (it renders
+		// off-screen); the two eye draws then replace the single present draw below.
+		GSTexture* stereo_packed = nullptr;
+		GSVector4 stereo_left_rect = GSVector4::zero();
+		GSVector4 stereo_right_rect = GSVector4::zero();
+		bool stereo_eyes = false;
+		if (current && !blank_frame)
+		{
+			stereo_eyes = CalculateStereoDrawRects(src_rect, current->GetSize(), stereo_left_rect, stereo_right_rect);
+			if (stereo_eyes)
+			{
+				// No depth this frame (a 2D menu, an FMV, the BIOS) just means no parallax to add.
+				// The frame still has to go into BOTH halves, flat, or each eye gets half a picture.
+				// Still consume the depth record when reprojection is off, so it cannot go stale.
+				GSTexture* stereo_depth = GetStereoDepthTexture();
+				if (stereo_depth && GSStereo::reproject.load(std::memory_order_relaxed))
+					stereo_packed = g_gs_device->PrepareStereoFrame(current, stereo_depth);
+
+				// How often frames actually get depth, logged when that CHANGES (none / some / all per
+				// ~5 s window). A game can look flat because it never offers a usable depth buffer --
+				// GT4 looked flat until its destroyed depth target was rescued (GSStereo) -- and this
+				// line is how to tell from a log, without a debug build.
+				static u32 stereo_frames = 0;
+				static u32 stereo_frames_with_depth = 0;
+				static int stereo_last_state = -1;
+				static Common::Timer::Value stereo_report_at = 0;
+				stereo_frames++;
+				stereo_frames_with_depth += stereo_packed ? 1 : 0;
+				const Common::Timer::Value stereo_now = Common::Timer::GetCurrentValue();
+				if (Common::Timer::ConvertValueToSeconds(stereo_now - stereo_report_at) >= 5.0)
+				{
+					const int state = (stereo_frames_with_depth == 0) ? 0 : (stereo_frames_with_depth == stereo_frames) ? 2 : 1;
+					if (state != stereo_last_state)
+					{
+						Console.WriteLnFmt("GS: Stereo: {} of {} frames reprojected with depth", stereo_frames_with_depth, stereo_frames);
+						stereo_last_state = state;
+					}
+					stereo_frames = 0;
+					stereo_frames_with_depth = 0;
+					stereo_report_at = stereo_now;
+				}
+			}
+		}
+
 		if (BeginPresentFrame(false))
 		{
 			if (current && !blank_frame)
@@ -1423,7 +1560,26 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 				const u64 current_time = Common::Timer::GetCurrentValue();
 				const float shader_time = static_cast<float>(Common::Timer::ConvertValueToSeconds(current_time - m_shader_time_start));
 
+				if (stereo_packed)
+				{
+					g_gs_device->PresentStereoRect(stereo_packed, src_uv, stereo_left_rect, stereo_right_rect,
+						GSStereo::separation.load(std::memory_order_relaxed),
+						GSStereo::convergence.load(std::memory_order_relaxed), shader_time,
+						BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+				}
+				else if (stereo_eyes)
+				{
+					for (const GSVector4& eye_rect : {stereo_left_rect, stereo_right_rect})
+					{
+						g_gs_device->PresentRect(current, src_uv, nullptr, eye_rect,
+							s_tv_shader_indices[GSConfig.TVShader], shader_time,
+							BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+					}
+				}
+				else
+				{
 				PresentFrameRects(current, src_rect, src_uv, draw_rect, GetVideoMode() == GSVideoMode::SDTV_480P, shader_time);
+				}
 				// This condition IS "the GS produced a frame this vsync" — every other present
 				// path either has no output to draw or redraws the previous one. Frame generation
 				// reads it so it does not interpolate motion into frames the game never drew.
@@ -1722,7 +1878,21 @@ void GSRenderer::PresentCurrentFrame()
 			const u64 current_time = Common::Timer::GetCurrentValue();
 			const float shader_time = static_cast<float>(Common::Timer::ConvertValueToSeconds(current_time - m_shader_time_start));
 
+			GSVector4 stereo_left_rect, stereo_right_rect;
+			if (CalculateStereoDrawRects(src_rect, current->GetSize(), stereo_left_rect, stereo_right_rect))
+			{
+				// Redraw of a still frame (paused, OSD-only): flat in both eyes, but in both eyes.
+				for (const GSVector4& eye_rect : {stereo_left_rect, stereo_right_rect})
+				{
+					g_gs_device->PresentRect(current, src_uv, nullptr, eye_rect,
+						s_tv_shader_indices[GSConfig.TVShader], shader_time,
+						BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+				}
+			}
+			else
+			{
 			PresentFrameRects(current, src_rect, src_uv, draw_rect, GetVideoMode() == GSVideoMode::SDTV_480P, shader_time);
+			}
 		}
 
 		EndPresentFrame();
