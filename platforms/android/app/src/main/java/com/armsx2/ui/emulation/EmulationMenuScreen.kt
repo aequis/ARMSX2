@@ -914,7 +914,9 @@ private const val CARD_SCREEN = "card.onScreen"
 private fun SessionPane(state: EmulationMenuUiState, viewModel: EmulationMenuViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val gsDumpQueued = str("gsdump.quick.queued")
-    val actions = listOf(
+    val actions = listOfNotNull(
+        MenuAction(str("tab.vr"), str("vr.quick.detail"), "◉", null, key = "vr", action = viewModel::openVrSettings)
+            .takeIf { com.armsx2.BuildConfig.QUEST_VR },
         MenuAction(str("action.resume"), str("action.play"), "▶", Success, key = "resume", action = viewModel::resume),
         MenuAction(
             str("action.fastForward"),

@@ -377,6 +377,7 @@ internal fun ps2SettingsTabs(settings: SettingsViewModel, game: GameInfo?): List
         ) { collector.nodes.let { rows -> if (extra == null || rows.isEmpty()) rows else rows + extra } }
     }
     val categories = buildList {
+        if (com.armsx2.BuildConfig.QUEST_VR) add(SettingsCategory.Vr)
         if (game == null) add(SettingsCategory.General) else add(SettingsCategory.Info)
         add(SettingsCategory.Performance)
         add(SettingsCategory.Graphics)
@@ -400,6 +401,7 @@ internal fun ps2SettingsTabs(settings: SettingsViewModel, game: GameInfo?): List
 @Composable
 private fun ps2TabContent(category: SettingsCategory, viewModel: SettingsViewModel) {
     when (category) {
+        SettingsCategory.Vr -> com.armsx2.ui.settings.VrTab()
         SettingsCategory.General -> com.armsx2.ui.settings.AppTab()
         SettingsCategory.Info -> com.armsx2.ui.settings.InfoTab(viewModel.uiState.value.game)
         SettingsCategory.Performance -> com.armsx2.ui.settings.PerformanceTab(viewModel.settings)

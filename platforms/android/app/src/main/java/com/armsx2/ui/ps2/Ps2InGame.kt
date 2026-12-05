@@ -273,6 +273,7 @@ internal fun Ps2InGameMenu() {
         Ps2InGame.route = { screen ->
             fun tabNode(key: String) = settingTabs.firstOrNull { it.key == key }
             when (screen) {
+                com.armsx2.ui.InGameScreen.Vr -> tabNode("tab.Vr")?.let { c.open(it); true } ?: false
                 com.armsx2.ui.InGameScreen.Settings -> { if (game != null) gameSettings(game) else c.open(sysconf); true }
                 com.armsx2.ui.InGameScreen.Achievements -> { c.open(ra); true }
                 com.armsx2.ui.InGameScreen.Memcard -> { cards(game); true }
