@@ -11,6 +11,7 @@
 // is ever drawn with it.
 
 #include "xr/QuestPadMapper.h"
+#include "xr/QuestPointerMath.h"
 #include "xr/QuestXrBridge.h"
 
 #include <EGL/egl.h>
@@ -172,6 +173,7 @@ namespace
 			XrAction left_trigger = XR_NULL_HANDLE, right_trigger = XR_NULL_HANDLE;
 			XrAction left_grip = XR_NULL_HANDLE, right_grip = XR_NULL_HANDLE;
 			XrAction left_stick = XR_NULL_HANDLE, right_stick = XR_NULL_HANDLE;
+			XrAction left_aim = XR_NULL_HANDLE, right_aim = XR_NULL_HANDLE;
 			XrAction left_haptic = XR_NULL_HANDLE, right_haptic = XR_NULL_HANDLE;
 		};
 
@@ -472,6 +474,8 @@ namespace
 				{&m_actions.right_grip, "right_grip", XR_ACTION_TYPE_FLOAT_INPUT, "/user/hand/right/input/squeeze/value"},
 				{&m_actions.left_stick, "left_stick", XR_ACTION_TYPE_VECTOR2F_INPUT, "/user/hand/left/input/thumbstick"},
 				{&m_actions.right_stick, "right_stick", XR_ACTION_TYPE_VECTOR2F_INPUT, "/user/hand/right/input/thumbstick"},
+				{&m_actions.left_aim, "left_aim", XR_ACTION_TYPE_POSE_INPUT, "/user/hand/left/input/aim/pose"},
+				{&m_actions.right_aim, "right_aim", XR_ACTION_TYPE_POSE_INPUT, "/user/hand/right/input/aim/pose"},
 				{&m_actions.left_haptic, "left_haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT, "/user/hand/left/output/haptic"},
 				{&m_actions.right_haptic, "right_haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT, "/user/hand/right/output/haptic"},
 			};
@@ -524,6 +528,15 @@ namespace
 			res = xrAttachSessionActionSets(m_session, &attach);
 			if (XR_FAILED(res))
 				return Fail("xrAttachSessionActionSets failed", res);
+			const XrAction aim_actions[2] = {m_actions.left_aim, m_actions.right_aim};
+			for (int hand = 0; hand < 2; hand++)
+			{
+				XrActionSpaceCreateInfo info{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+				info.action = aim_actions[hand];
+				info.poseInActionSpace.orientation.w = 1.0f;
+				if (XR_FAILED(xrCreateActionSpace(m_session, &info, &m_aim_spaces[hand])))
+					XR_ERR("could not create controller aim space for hand %d", hand);
+			}
 			return true;
 		}
 
@@ -599,6 +612,9 @@ namespace
 				xrDestroySwapchain(m_screen_swapchain);
 			if (m_menu_swapchain != XR_NULL_HANDLE)
 				xrDestroySwapchain(m_menu_swapchain);
+			for (XrSpace space : m_aim_spaces)
+				if (space != XR_NULL_HANDLE)
+					xrDestroySpace(space);
 			if (m_local_space != XR_NULL_HANDLE)
 				xrDestroySpace(m_local_space);
 			if (m_view_space != XR_NULL_HANDLE)
@@ -826,7 +842,7 @@ namespace
 
 			if (m_focused)
 			{
-				UpdateInput(env);
+				UpdateInput(env, frame_state.predictedDisplayTime);
 				UpdateHaptics();
 			}
 
@@ -981,7 +997,7 @@ namespace
 			return {0.0f, 0.0f};
 		}
 
-		void UpdateInput(JNIEnv* env)
+		void UpdateInput(JNIEnv* env, XrTime display_time)
 		{
 			XrActiveActionSet active{m_actions.set, XR_NULL_PATH};
 			XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO};
@@ -1021,6 +1037,7 @@ namespace
 				else
 				{
 					SendMenuPad(env, PadState());
+					ClearPointers(env);
 					m_wait_for_release = true;
 				}
 				m_menu_active = menu_active;
@@ -1031,7 +1048,11 @@ namespace
 				CallActivity(env, "onXrMenuStateChanged", "(Z)V", &arg);
 			}
 			if (menu_active)
+			{
 				SendMenuPad(env, out.pad);
+				if (m_menu_is_android)
+					UpdatePointers(env, display_time, in);
+			}
 			else
 			{
 				if (m_wait_for_release && std::all_of(out.pad.values.begin(), out.pad.values.end(), [](float v) { return v < 0.15f; }))
@@ -1135,6 +1156,64 @@ namespace
 			m_mapper.ResetHeld();
 			SendPad(PadState());
 			SendMenuPad(env, PadState());
+			ClearPointers(env);
+		}
+
+		void SendPointer(JNIEnv* env, int hand, bool valid, float u, float v, bool down)
+		{
+			auto& previous = m_pointers[hand];
+			if (valid == previous.valid && down == previous.down &&
+				(!valid || (std::fabs(u - previous.u) < 0.0005f && std::fabs(v - previous.v) < 0.0005f)))
+				return;
+			previous = {valid, down, u, v};
+			jvalue args[5]{};
+			args[0].i = hand;
+			args[1].f = u;
+			args[2].f = v;
+			args[3].z = down ? JNI_TRUE : JNI_FALSE;
+			args[4].z = valid ? JNI_TRUE : JNI_FALSE;
+			CallActivity(env, "onXrMenuPointer", "(IFFZZ)V", args);
+		}
+
+		void ClearPointers(JNIEnv* env)
+		{
+			for (int hand = 0; hand < 2; hand++)
+			{
+				SendPointer(env, hand, false, 0.0f, 0.0f, false);
+				m_pointer_triggers[hand] = {};
+			}
+		}
+
+		void UpdatePointers(JNIEnv* env, XrTime time, const ControllerInput& input)
+		{
+			using namespace ArmsX2Xr::PointerMath;
+			const auto convert = [](const XrPosef& pose) -> Pose {
+				return {{pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w},
+					{pose.position.x, pose.position.y, pose.position.z}};
+			};
+			const bool curved = m_curved && m_has_cylinder_ext;
+			const Pose screen = convert(curved ? m_screen_pose : m_flat_screen_pose);
+			const XrAction actions[2] = {m_actions.left_aim, m_actions.right_aim};
+			const float triggers[2] = {input.left_trigger, input.right_trigger};
+			for (int hand = 0; hand < 2; hand++)
+			{
+				XrActionStateGetInfo info{XR_TYPE_ACTION_STATE_GET_INFO};
+				info.action = actions[hand];
+				XrActionStatePose state{XR_TYPE_ACTION_STATE_POSE};
+				XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+				Point point{};
+				const XrSpaceLocationFlags required = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+				const bool valid = m_screen_placed && m_aim_spaces[hand] != XR_NULL_HANDLE &&
+					XR_SUCCEEDED(xrGetActionStatePose(m_session, &info, &state)) && state.isActive &&
+					XR_SUCCEEDED(xrLocateSpace(m_aim_spaces[hand], m_local_space, time, &location)) &&
+					(location.locationFlags & required) == required &&
+					Hit(screen, convert(location.pose), curved, m_screen_width_m, m_screen_distance_m,
+						static_cast<float>(kEyeWidthPx) / kScreenHeightPx, point);
+				// A trigger held while opening the menu, pointing away, or using a Menu chord must
+				// be released before it can click a newly visible control.
+				const bool pressed = m_pointer_triggers[hand].Update(triggers[hand], valid, input.menu);
+				SendPointer(env, hand, valid, point.u, point.v, pressed);
+			}
 		}
 
 		void SendMenuKey(JNIEnv* env, int code, bool down)
@@ -1250,6 +1329,7 @@ namespace
 
 		XrSwapchain m_screen_swapchain = XR_NULL_HANDLE;
 		XrSwapchain m_menu_swapchain = XR_NULL_HANDLE;
+		XrSpace m_aim_spaces[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
 		ANativeWindow* m_screen_window = nullptr;
 		bool m_window_handed_over = false;
 		XrPosef m_screen_pose{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
@@ -1272,6 +1352,9 @@ namespace
 		bool m_menu_active = false;
 		bool m_menu_is_android = false;
 		bool m_wait_for_release = false;
+		struct PointerState { bool valid = false; bool down = false; float u = 0.0f; float v = 0.0f; };
+		PointerState m_pointers[2];
+		ArmsX2Xr::PointerMath::Trigger m_pointer_triggers[2];
 		std::chrono::steady_clock::time_point m_menu_repeat_at[4] = {};
 	};
 

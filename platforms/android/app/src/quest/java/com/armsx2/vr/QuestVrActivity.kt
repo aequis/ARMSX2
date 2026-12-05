@@ -139,6 +139,11 @@ class QuestVrActivity : ComponentActivity() {
     }
 
     @Keep
+    fun onXrMenuPointer(hand: Int, x: Float, y: Float, down: Boolean, valid: Boolean) = runOnUiThread {
+        menuHost?.updatePointer(hand, x, y, down, valid)
+    }
+
+    @Keep
     fun onXrMenuStateChanged(open: Boolean) = runOnUiThread {
         if (open) {
             heldPauseBeforeMenu = MainActivityRuntime.userHeldPause.value
