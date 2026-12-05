@@ -3368,6 +3368,14 @@ void GSDeviceVK::Destroy()
 
 	GSDriverReport::ClearActiveVulkanDriver();
 
+	// GSDevice::Destroy purges the texture pool. Return the stereo target before that purge,
+	// otherwise it survives in the pool until after the Vulkan allocator has been destroyed.
+	if (m_stereo_packed)
+	{
+		Recycle(m_stereo_packed);
+		m_stereo_packed = nullptr;
+	}
+
 	GSDevice::Destroy();
 
 	// Free the filter chain before the device goes away — it owns Vulkan objects created
@@ -7999,12 +8007,6 @@ void GSDeviceVK::DestroyResources()
 		vkDestroyPipeline(m_device, m_present_stereo, nullptr);
 	if (m_depth_to_alpha != VK_NULL_HANDLE)
 		vkDestroyPipeline(m_device, m_depth_to_alpha, nullptr);
-	if (m_stereo_packed)
-	{
-		Recycle(m_stereo_packed);
-		m_stereo_packed = nullptr;
-	}
-
 	if (m_tfx_ubo_descriptor_set != VK_NULL_HANDLE)
 		FreePersistentDescriptorSet(m_tfx_ubo_descriptor_set);
 
