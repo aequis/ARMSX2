@@ -32,9 +32,10 @@ object PadInput {
 
     fun onKey(event: KeyEvent) {
         justActivated = false
-        // The navigation bar's Back is a virtual key; the hardware volume and power keys say
-        // nothing about who is driving the menus.
-        if (event.action != KeyEvent.ACTION_DOWN || event.deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD) return
+        // The navigation bar's Back is a virtual key; Quest's synthetic gamepad events also use
+        // the virtual device ID, but carry the gamepad source. Volume and power do not imply nav.
+        if (event.action != KeyEvent.ACTION_DOWN ||
+            (event.deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD && !event.isFromSource(InputDevice.SOURCE_GAMEPAD))) return
         when (event.keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE,
             KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_CAMERA, KeyEvent.KEYCODE_FOCUS,
