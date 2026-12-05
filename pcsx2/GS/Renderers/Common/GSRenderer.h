@@ -19,6 +19,7 @@ MULTI_ISA_DEF(class GSSwPrimRenderFunctions;)
 namespace GSStereo
 {
 	extern std::atomic<bool> enabled;
+	extern std::atomic<bool> menu_active;
 	/// Horizontal shift, in source UV, applied at depth 1 relative to the convergence plane.
 	extern std::atomic<float> separation;
 	/// Depth value that lands on the screen plane; nearer pixels come forward, further ones recede.
@@ -64,6 +65,7 @@ private:
 	void EndPresentFrame();
 
 	u64 m_shader_time_start = 0;
+	bool m_last_stereo_frame_has_depth = false;
 
 	std::string m_snapshot;
 	/// What the queued request asked for, 0 for a screenshot only. Distinct from m_dump_frames on

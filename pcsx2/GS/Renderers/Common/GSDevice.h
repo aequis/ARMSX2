@@ -2292,6 +2292,7 @@ public:
 	/// an off-screen target, which is illegal once the swap chain's render pass is open. Returns
 	/// null on devices with no stereo path, and the caller then presents normally.
 	virtual GSTexture* PrepareStereoFrame(GSTexture* /*sTex*/, GSTexture* /*depth*/) { return nullptr; }
+	virtual GSTexture* GetLastStereoFrame() { return nullptr; }
 
 	/// Draws the packed frame once per eye, into the two halves of a side-by-side surface. Called
 	/// inside the present pass, in place of PresentRect.

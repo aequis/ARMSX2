@@ -1034,6 +1034,7 @@ public:
 	void PresentRect(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect,
 		PresentShader shader, float shaderTime, Filter filter) override;
 	GSTexture* PrepareStereoFrame(GSTexture* sTex, GSTexture* depth) override;
+	GSTexture* GetLastStereoFrame() override { return m_stereo_packed; }
 	void PresentStereoRect(GSTexture* sTex, const GSVector4& sRect, const GSVector4& dRectLeft,
 		const GSVector4& dRectRight, float separation, float convergence, float shaderTime, Filter filter) override;
 	bool CompileStereoPipelines();

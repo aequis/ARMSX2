@@ -23,11 +23,13 @@ import com.armsx2.ui.WindowImpl
  * The VM keeps living in [MainActivityRuntime] (now a stopped panel behind us). All this activity
  * does is start the native OpenXR thread (cpp/xr/QuestXr.cpp), which hands the GS a new render
  * Surface and feeds the Touch controllers into Player 1. Everything that needs the 2D UI — the
- * pause menu, in-game screens, the game ending — sends the user back to the panel.
+ * Android-only screens and the game ending — sends the user back to the panel. The pause menu is
+ * drawn into the same stereo surface as the game.
  */
 class QuestVrActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private var pausedForFocus = false
+    private var heldPauseBeforeMenu = false
 
     private val frontendWatch = object : Runnable {
         override fun run() {
@@ -93,12 +95,22 @@ class QuestVrActivity : Activity() {
             pausedForFocus = true
         } else if (focused && pausedForFocus) {
             pausedForFocus = false
-            MainActivityRuntime.resume()
+            if (!nativeIsMenuActive()) MainActivityRuntime.resume()
         }
     }
 
     @Keep
     fun onXrExitRequested() = runOnUiThread { returnToPanel() }
+
+    @Keep
+    fun onXrMenuStateChanged(open: Boolean) = runOnUiThread {
+        if (open) {
+            heldPauseBeforeMenu = MainActivityRuntime.userHeldPause.value
+            MainActivityRuntime.userHeldPause.value = true
+        } else {
+            MainActivityRuntime.userHeldPause.value = heldPauseBeforeMenu
+        }
+    }
 
     @Keep
     fun onXrFailed(reason: String) = runOnUiThread {
@@ -111,6 +123,29 @@ class QuestVrActivity : Activity() {
     // in the stopped panel. Hand it to the panel's normal controller path (mapping, PadRouter).
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_MENU) {
+            if (event.action == KeyEvent.ACTION_UP) nativeMenuCommand()
+            return true
+        }
+        if (nativeIsMenuActive()) {
+            val code = when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> 19
+                KeyEvent.KEYCODE_DPAD_DOWN -> 20
+                KeyEvent.KEYCODE_DPAD_LEFT -> 21
+                KeyEvent.KEYCODE_DPAD_RIGHT -> 22
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> 96
+                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_BUTTON_B -> 97
+                KeyEvent.KEYCODE_BUTTON_X -> 99
+                KeyEvent.KEYCODE_BUTTON_Y -> 100
+                KeyEvent.KEYCODE_BUTTON_L1 -> 102
+                KeyEvent.KEYCODE_BUTTON_R1 -> 103
+                else -> 0
+            }
+            if (code != 0) {
+                if (event.repeatCount == 0) nativeMenuInput(code, event.action == KeyEvent.ACTION_DOWN)
+                return true
+            }
+        }
         val main = MainActivityRuntime.instance
         if (main != null && isGamepad(event.source)) return main.dispatchKeyEvent(event)
         return super.dispatchKeyEvent(event)
@@ -128,4 +163,7 @@ class QuestVrActivity : Activity() {
 
     private external fun nativeStart()
     private external fun nativeStop()
+    private external fun nativeMenuCommand()
+    private external fun nativeIsMenuActive(): Boolean
+    private external fun nativeMenuInput(code: Int, down: Boolean)
 }

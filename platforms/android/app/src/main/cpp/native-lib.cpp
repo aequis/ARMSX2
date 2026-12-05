@@ -3752,6 +3752,7 @@ Java_kr_co_iefriends_pcsx2_NativeApp_onNativeSurfaceDestroyed(JNIEnv *env, jclas
 // Quest VR bridge (see xr/QuestXrBridge.h). Compiled into every flavour — only the quest build has
 // a caller, and with no caller s_xr_window simply stays null.
 #include "xr/QuestXrBridge.h"
+#include "xr/QuestPadMapper.h"
 #include "GS/Renderers/Common/GSRenderer.h"
 
 void ArmsX2Xr::SetRenderWindow(ANativeWindow* window, int width, int height, float refresh_hz)
@@ -3781,6 +3782,8 @@ void ArmsX2Xr::SetStereo(bool enabled, float separation, float convergence)
     GSStereo::separation.store(separation, std::memory_order_relaxed);
     GSStereo::convergence.store(convergence, std::memory_order_relaxed);
     GSStereo::enabled.store(enabled, std::memory_order_relaxed);
+    if (!enabled)
+        GSStereo::menu_active.store(false, std::memory_order_release);
 }
 
 void ArmsX2Xr::SetFlipY(bool enabled)
@@ -3811,6 +3814,39 @@ void ArmsX2Xr::SetPadInput(int code, float value)
     // to 0 has to be a release — otherwise a trigger resting at 0.00001 would read as fully held.
     const jint range = (value <= 0.0f) ? 0 : (value >= 1.0f) ? 32767 : static_cast<jint>(value * 32767.0f + 0.5f);
     applyPadButton(0, code, range, range > 0 ? JNI_TRUE : JNI_FALSE);
+}
+
+bool ArmsX2Xr::IsMenuActive()
+{
+    return GSStereo::menu_active.load(std::memory_order_acquire);
+}
+
+void ArmsX2Xr::OpenMenu()
+{
+    Host::RunOnCPUThread([]() { FullscreenUI::OpenPauseMenu(); });
+}
+
+void ArmsX2Xr::SetMenuInput(int code, float value)
+{
+    GenericInputBinding binding = GenericInputBinding::Unknown;
+    switch (code) {
+        case PAD_UP: binding = GenericInputBinding::LeftStickUp; break;
+        case PAD_DOWN: binding = GenericInputBinding::LeftStickDown; break;
+        case PAD_LEFT: binding = GenericInputBinding::LeftStickLeft; break;
+        case PAD_RIGHT: binding = GenericInputBinding::LeftStickRight; break;
+        case PAD_CROSS: binding = GenericInputBinding::Cross; break;
+        case PAD_CIRCLE: binding = GenericInputBinding::Circle; break;
+        case PAD_SQUARE: binding = GenericInputBinding::Square; break;
+        case PAD_TRIANGLE: binding = GenericInputBinding::Triangle; break;
+        case PAD_L1: binding = GenericInputBinding::L1; break;
+        case PAD_R1: binding = GenericInputBinding::R1; break;
+        case PAD_START: binding = GenericInputBinding::Start; break;
+        case PAD_SELECT: binding = GenericInputBinding::Select; break;
+        default: return;
+    }
+    Host::RunOnCPUThread([binding, value]() {
+        ImGuiManager::ProcessGenericInputEvent(binding, InputLayout::Playstation, value, 0x5852);
+    });
 }
 
 

@@ -41,4 +41,7 @@ namespace ArmsX2Xr
 	// Set one Player 1 input. `code` is the Android-keycode PS2 code applyPadButton() understands
 	// (see QuestPadMapper.h); `value` is 0..1, where 0 releases.
 	void SetPadInput(int code, float value);
+	bool IsMenuActive();
+	void OpenMenu();
+	void SetMenuInput(int code, float value);
 } // namespace ArmsX2Xr

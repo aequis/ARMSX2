@@ -966,11 +966,42 @@ namespace
 
 			const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 			const ArmsX2Xr::MapperOutput out = m_mapper.Update(in, now);
-			SendPad(out.pad);
+			const bool menu_active = ArmsX2Xr::IsMenuActive();
+			if (menu_active != m_menu_active)
+			{
+				XR_LOG("pause menu %s", menu_active ? "opened" : "closed");
+				if (menu_active)
+					SendPad(PadState());
+				else
+				{
+					SendMenuPad(PadState());
+					m_wait_for_release = true;
+				}
+				m_menu_active = menu_active;
+				jvalue arg{};
+				arg.z = menu_active ? JNI_TRUE : JNI_FALSE;
+				CallActivity(env, "onXrMenuStateChanged", "(Z)V", &arg);
+			}
+			if (menu_active)
+				SendMenuPad(out.pad);
+			else
+			{
+				if (m_wait_for_release && std::all_of(out.pad.values.begin(), out.pad.values.end(), [](float v) { return v < 0.15f; }))
+					m_wait_for_release = false;
+				SendPad(m_wait_for_release ? PadState() : out.pad);
+			}
 			if (out.recenter)
 				m_screen_placed = false;
 			if (out.exit_vr)
-				RequestExit(env);
+			{
+				if (menu_active)
+				{
+					ArmsX2Xr::SetMenuInput(ArmsX2Xr::PAD_CIRCLE, 1.0f);
+					ArmsX2Xr::SetMenuInput(ArmsX2Xr::PAD_CIRCLE, 0.0f);
+				}
+				else
+					ArmsX2Xr::OpenMenu();
+			}
 		}
 
 		// PS2 rumble -> Touch haptics. A DualShock 2 has both motors in one body, so you feel both in
@@ -1053,6 +1084,26 @@ namespace
 		{
 			m_mapper.ResetHeld();
 			SendPad(PadState());
+			SendMenuPad(PadState());
+		}
+
+		void SendMenuPad(const PadState& pad)
+		{
+			PadState ui;
+			for (const auto& pair : {std::pair{ArmsX2Xr::PAD_UP, ArmsX2Xr::PAD_L_UP},
+				std::pair{ArmsX2Xr::PAD_DOWN, ArmsX2Xr::PAD_L_DOWN},
+				std::pair{ArmsX2Xr::PAD_LEFT, ArmsX2Xr::PAD_L_LEFT},
+				std::pair{ArmsX2Xr::PAD_RIGHT, ArmsX2Xr::PAD_L_RIGHT}})
+				ui.Set(pair.first, std::max(pad.Get(pair.first), pad.Get(pair.second)) > 0.5f ? 1.0f : 0.0f);
+			for (const auto code : {ArmsX2Xr::PAD_CROSS, ArmsX2Xr::PAD_CIRCLE, ArmsX2Xr::PAD_SQUARE,
+				ArmsX2Xr::PAD_TRIANGLE, ArmsX2Xr::PAD_L1, ArmsX2Xr::PAD_R1, ArmsX2Xr::PAD_START, ArmsX2Xr::PAD_SELECT})
+				ui.Set(code, pad.Get(code) > 0.5f ? 1.0f : 0.0f);
+			for (std::size_t i = 0; i < kPadCodes.size(); i++)
+			{
+				if (ui.values[i] != m_menu_sent.values[i])
+					ArmsX2Xr::SetMenuInput(kPadCodes[i], ui.values[i]);
+			}
+			m_menu_sent = ui;
 		}
 
 		void RequestExit(JNIEnv* env)
@@ -1133,6 +1184,9 @@ namespace
 
 		QuestPadMapper m_mapper;
 		PadState m_sent;
+		PadState m_menu_sent;
+		bool m_menu_active = false;
+		bool m_wait_for_release = false;
 	};
 
 	std::mutex s_xr_mutex;
@@ -1181,4 +1235,29 @@ Java_com_armsx2_vr_QuestVrActivity_nativeStop(JNIEnv* env, jobject /*thiz*/)
 	const jobject activity = xr->Activity();
 	xr.reset();
 	env->DeleteGlobalRef(activity);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_armsx2_vr_QuestVrActivity_nativeMenuCommand(JNIEnv*, jobject)
+{
+	XR_LOG("pause menu command");
+	if (ArmsX2Xr::IsMenuActive())
+	{
+		ArmsX2Xr::SetMenuInput(ArmsX2Xr::PAD_CIRCLE, 1.0f);
+		ArmsX2Xr::SetMenuInput(ArmsX2Xr::PAD_CIRCLE, 0.0f);
+	}
+	else
+		ArmsX2Xr::OpenMenu();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_armsx2_vr_QuestVrActivity_nativeIsMenuActive(JNIEnv*, jobject)
+{
+	return ArmsX2Xr::IsMenuActive() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_armsx2_vr_QuestVrActivity_nativeMenuInput(JNIEnv*, jobject, jint code, jboolean down)
+{
+	ArmsX2Xr::SetMenuInput(code, down ? 1.0f : 0.0f);
 }

@@ -12,7 +12,7 @@
 //   Left stick click       Start
 //   Right stick click      Select
 //   Sticks                 left / right analog; a hard push on the left stick is the D-pad
-//   Menu tap               open the ARMSX2 menu (leaves VR for the panel it lives on)
+//   Menu tap               open or go back in the in-VR pause menu
 //   Menu held + left stick click   L3
 //   Menu held + right stick click  R3
 //   Menu held + B              left stick: analog + D-pad on hard push (default), or analog only
@@ -104,9 +104,9 @@ namespace ArmsX2Xr
 		// run of presses that skips menu entries.
 		static constexpr float kStickDpadPress = 0.75f;
 		static constexpr float kStickDpadRelease = 0.55f;
-		// A Menu TAP opens the ARMSX2 menu, which lives on the 2D panel, so it leaves VR. Decided on
+		// A Menu TAP opens the pause menu. Decided on
 		// RELEASE: until then the press could still turn into a chord, and a chord must not also
-		// throw the user out of VR. A long press does nothing.
+		// also open the menu. A long press does nothing.
 		static constexpr double kMenuTapSeconds = 0.5;
 
 		MapperOutput Update(const ControllerInput& in, double now)

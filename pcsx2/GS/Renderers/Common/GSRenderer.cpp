@@ -146,6 +146,7 @@ void GSRenderer::Destroy()
 
 void GSRenderer::ReleaseDeviceObjects()
 {
+	m_last_stereo_frame_has_depth = false;
 	// The field-shift detector keeps its probe target between rounds, and the CLUT keeps its GPU
 	// palette textures between draws.
 	m_field_shift.Reset();
@@ -1019,6 +1020,7 @@ void GSRenderer::EndPresentFrame()
 		GSDumpReplayer::RenderUI();
 
 	FullscreenUI::Render();
+	GSStereo::menu_active.store(GSStereo::enabled.load(std::memory_order_relaxed) && FullscreenUI::HasActiveWindow(), std::memory_order_release);
 	ImGuiManager::RenderOSD();
 	g_gs_device->EndPresent();
 	ImGuiManager::NewFrame();
@@ -1073,6 +1075,7 @@ static GSVector4 RemotePlayArea(const GSVector4& draw_rect)
 namespace GSStereo
 {
 	std::atomic<bool> enabled{false};
+	std::atomic<bool> menu_active{false};
 	std::atomic<float> separation{0.004f};
 	std::atomic<float> convergence{0.5f};
 	std::atomic<bool> reproject{true};
@@ -1555,6 +1558,7 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 
 		if (BeginPresentFrame(false))
 		{
+			m_last_stereo_frame_has_depth = current && !blank_frame && stereo_packed;
 			if (current && !blank_frame)
 			{
 				const u64 current_time = Common::Timer::GetCurrentValue();
@@ -1881,12 +1885,22 @@ void GSRenderer::PresentCurrentFrame()
 			GSVector4 stereo_left_rect, stereo_right_rect;
 			if (CalculateStereoDrawRects(src_rect, current->GetSize(), stereo_left_rect, stereo_right_rect))
 			{
-				// Redraw of a still frame (paused, OSD-only): flat in both eyes, but in both eyes.
-				for (const GSVector4& eye_rect : {stereo_left_rect, stereo_right_rect})
+				GSTexture* stereo_packed = m_last_stereo_frame_has_depth ? g_gs_device->GetLastStereoFrame() : nullptr;
+				if (stereo_packed)
 				{
-					g_gs_device->PresentRect(current, src_uv, nullptr, eye_rect,
-						s_tv_shader_indices[GSConfig.TVShader], shader_time,
+					g_gs_device->PresentStereoRect(stereo_packed, src_uv, stereo_left_rect, stereo_right_rect,
+						GSStereo::separation.load(std::memory_order_relaxed),
+						GSStereo::convergence.load(std::memory_order_relaxed), shader_time,
 						BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+				}
+				else
+				{
+					for (const GSVector4& eye_rect : {stereo_left_rect, stereo_right_rect})
+					{
+						g_gs_device->PresentRect(current, src_uv, nullptr, eye_rect,
+							s_tv_shader_indices[GSConfig.TVShader], shader_time,
+							BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+					}
 				}
 			}
 			else
