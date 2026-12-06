@@ -316,6 +316,13 @@ internal object SettingsControllerNav {
         registry.remove(id)
         positions.remove(id)
         widths.remove(id)
+        // A tab change often disposes hundreds of rows after clearing the selection. There is
+        // no selected index to recalculate in that case, so avoid sorting the shrinking registry
+        // once per row on the UI thread.
+        if (selectedId.value == null) {
+            selectedIndex.intValue = -1
+            return
+        }
         // Handing the selection to the first control scrolls the page there. With the pad driving
         // that keeps it somewhere reachable; under touch it only flung the page to the top when a
         // tapped row went away, so the selection is dropped instead.
