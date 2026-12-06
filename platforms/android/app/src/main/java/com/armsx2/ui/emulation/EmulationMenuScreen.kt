@@ -583,6 +583,8 @@ private fun MenuPage(
         }
     }
     val scrollState = tabScrollStates.getValue(state.tab)
+    // FixesTab already runs this against the provided state; all other panes need their own loop.
+    if (state.tab != EmulationMenuTab.Fixes) com.armsx2.ui.settings.ControllerAutoScroll(scrollState)
     // Provide the pane's scroll state to the settings widgets so the Fixes pane's
     // right-stick free-scroll (settingsScrollState / ControllerAutoScroll) drives the
     // pane the user is actually looking at. Per-control bring-into-view handles the

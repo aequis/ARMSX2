@@ -12,6 +12,7 @@
 //   Left stick click       Start
 //   Right stick click      Select
 //   Sticks                 left / right analog; a hard push on the left stick is the D-pad
+//   In the menu            right stick scrolls the active pane
 //   Menu tap               open or go back in the in-VR pause menu
 //   Menu held + left stick click   L3
 //   Menu held + right stick click  R3
@@ -99,6 +100,15 @@ namespace ArmsX2Xr
 		static constexpr float kPressThreshold = 0.6f;
 		static constexpr float kReleaseThreshold = 0.4f;
 		static constexpr float kDpadThreshold = 0.5f;
+		// OpenXR uses +Y for up; Android's menu scroll velocity uses +Y for down.
+		static float MenuScroll(float right_y)
+		{
+			constexpr float deadzone = 0.18f;
+			if (!std::isfinite(right_y) || std::fabs(right_y) <= deadzone)
+				return 0.0f;
+			const float magnitude = std::min((std::fabs(right_y) - deadzone) / (1.0f - deadzone), 1.0f);
+			return (right_y > 0.0f) ? -magnitude : magnitude;
+		}
 		// Left-stick D-pad: a HARD push, with hysteresis. Pressed past kStickDpadPress, released
 		// only back under kStickDpadRelease, so a push hovering near the edge cannot chatter into a
 		// run of presses that skips menu entries.

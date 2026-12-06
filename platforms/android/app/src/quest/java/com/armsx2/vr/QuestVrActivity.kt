@@ -139,6 +139,13 @@ class QuestVrActivity : ComponentActivity() {
     }
 
     @Keep
+    fun onXrAndroidMenuScroll(velocity: Float) = runOnUiThread {
+        val blocked = !WindowImpl.frontendCovers || com.armsx2.ui.common.PadModals.visible ||
+            com.armsx2.ui.home.LibraryKeyboard.visible.value || com.armsx2.ui.common.ShaderParamsEditor.visible
+        com.armsx2.ui.settings.SettingsControllerNav.setScrollVelocity(if (blocked) 0f else velocity)
+    }
+
+    @Keep
     fun onXrMenuPointer(hand: Int, x: Float, y: Float, down: Boolean, valid: Boolean) = runOnUiThread {
         menuHost?.updatePointer(hand, x, y, down, valid)
     }

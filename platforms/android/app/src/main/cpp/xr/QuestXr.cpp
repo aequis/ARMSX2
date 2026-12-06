@@ -1037,6 +1037,7 @@ namespace
 				else
 				{
 					SendMenuPad(env, PadState());
+					SendMenuScroll(env, 0.0f);
 					ClearPointers(env);
 					m_wait_for_release = true;
 				}
@@ -1051,7 +1052,10 @@ namespace
 			{
 				SendMenuPad(env, out.pad);
 				if (m_menu_is_android)
+				{
+					SendMenuScroll(env, in.menu ? 0.0f : QuestPadMapper::MenuScroll(in.right_y));
 					UpdatePointers(env, display_time, in);
+				}
 			}
 			else
 			{
@@ -1156,6 +1160,7 @@ namespace
 			m_mapper.ResetHeld();
 			SendPad(PadState());
 			SendMenuPad(env, PadState());
+			SendMenuScroll(env, 0.0f);
 			ClearPointers(env);
 		}
 
@@ -1227,6 +1232,17 @@ namespace
 			}
 			else
 				ArmsX2Xr::SetMenuInput(code, down ? 1.0f : 0.0f);
+		}
+
+		void SendMenuScroll(JNIEnv* env, float velocity)
+		{
+			if (velocity == m_menu_scroll_sent ||
+				(velocity != 0.0f && m_menu_scroll_sent != 0.0f && std::fabs(velocity - m_menu_scroll_sent) < 0.02f))
+				return;
+			m_menu_scroll_sent = velocity;
+			jvalue arg{};
+			arg.f = velocity;
+			CallActivity(env, "onXrAndroidMenuScroll", "(F)V", &arg);
 		}
 
 		void SendMenuPad(JNIEnv* env, const PadState& pad)
@@ -1352,6 +1368,7 @@ namespace
 		bool m_menu_active = false;
 		bool m_menu_is_android = false;
 		bool m_wait_for_release = false;
+		float m_menu_scroll_sent = 0.0f;
 		struct PointerState { bool valid = false; bool down = false; float u = 0.0f; float v = 0.0f; };
 		PointerState m_pointers[2];
 		ArmsX2Xr::PointerMath::Trigger m_pointer_triggers[2];

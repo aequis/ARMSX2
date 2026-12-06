@@ -25,6 +25,13 @@ static int failures = 0;
 
 int main()
 {
+	// Right stick scroll follows its direction, ignores drift, and clamps to the menu's range.
+	CHECK(QuestPadMapper::MenuScroll(0.1f) == 0.0f);
+	CHECK(QuestPadMapper::MenuScroll(1.0f) == -1.0f);
+	CHECK(QuestPadMapper::MenuScroll(-1.0f) == 1.0f);
+	CHECK(QuestPadMapper::MenuScroll(2.0f) == -1.0f);
+	CHECK(QuestPadMapper::MenuScroll(0.5f) < 0.0f);
+	CHECK(QuestPadMapper::MenuScroll(-0.5f) > 0.0f);
 	// Plain buttons.
 	{
 		QuestPadMapper m;
